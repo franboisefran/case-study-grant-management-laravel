@@ -57,8 +57,24 @@ flowchart TB
     Actions --> Services
     Actions --> Jobs
     Cron --> Services
+```
 
-    erDiagram
+### Organização do Código
+
+Em vez de sobrecarregar Models ou Controllers, a regra de negócio é encapsulada em uma arquitetura orientada a **Actions** e **Services**:
+
+- `app/Actions/{Domain}/Domain/`: lógica pura de domínio, Traits/Concerns coesas, DTOs `readonly` imutáveis e helpers.
+- `app/Actions/{Domain}/FilamentActions/`: camada de adaptação de UI (modais, slide-overs, schemas de formulário e notificações).
+- `app/Enums/`: mais de 20 Backed Enums em PHP 8.3 implementando contratos de UI do Filament (`HasLabel`, `HasColor`, `HasIcon`) como fonte única de verdade para rótulos, cores, ícones e transições de estado.
+
+---
+
+## 4. Modelo de Domínio (Diagrama Entidade-Relacionamento)
+
+O schema relacional isola a configuração de editais, respostas de formulários dinâmicos, pontuação de avaliação por pares, auditoria de recursos e alocação de equipes pós-aprovação:
+
+```mermaid
+erDiagram
     USERS ||--o{ REGISTRATIONS : "submete (coordenador)"
     USERS ||--o{ EVALUATOR_INVITATIONS : "recebe"
     USERS ||--o{ EVALUATIONS : "realiza"
@@ -169,115 +185,63 @@ flowchart TB
         bigint registration_id FK
         json answers
     }
+```
 
-    erDiagram
-    USERS ||--o{ REGISTRATIONS : "submete (coordenador)"
-    USERS ||--o{ EVALUATOR_INVITATIONS : "recebe"
-    USERS ||--o{ EVALUATIONS : "realiza"
-    USERS ||--o{ TEAM_MEMBERS : "participa"
+---
 
-    CALLS ||--o{ REGISTRATIONS : "recebe"
-    CALLS ||--o{ EVALUATOR_INVITATIONS : "convida banca"
-    CALLS }o--|| EVALUATION_TEMPLATES : "usa modelo de nota"
-    CALLS }o--|| DYNAMIC_FORMS : "define formulário"
+## 5. Ciclo de Vida de Inscrições e Recursos (Máquina de Estados)
 
-    EVALUATION_TEMPLATES ||--o{ EVALUATION_CRITERIA : "contém"
+As submissões aplicam validação de completude em tempo real, geração automática de protocolo e histórico auditável de contestações:
 
-    REGISTRATIONS ||--o{ APPEALS : "possui recursos"
-    REGISTRATIONS ||--o{ EVALUATIONS : "avaliada por"
-    REGISTRATIONS ||--o{ TEAM_MEMBERS : "aloca equipe"
-    REGISTRATIONS ||--o| FORM_RESPONSES : "armazena respostas"
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: Criação / Rascunho Parcial
+    DRAFT --> SUBMITTED: Validação de Completude + Protocolo
+    SUBMITTED --> APPROVED: Homologação (Gestor)
+    SUBMITTED --> REJECTED: Indeferimento com Justificativa
+    APPROVED --> IN_ANALYSIS: Distribuição para Avaliadores
+    IN_ANALYSIS --> OPEN: Classificação Final e Aprovação
+    IN_ANALYSIS --> REJECTED: Indeferimento Pós-Avaliação
+    REJECTED --> IN_REVIEW: Recurso Interposto (Protocolo)
+    IN_REVIEW --> IN_ANALYSIS: Recurso Deferido
+    IN_REVIEW --> REJECTED: Recurso Indeferido
+    OPEN --> [*]: Gestão de Equipe e Execução
+```
 
-    USERS {
-        bigint id PK
-        string name
-        string email
-        json knowledge_areas
-        int proposals_limit
-        boolean is_external
-    }
+---
 
-    CALLS {
-        bigint id PK
-        string title
-        string status
-        string process_type
-        int scholarship_quota
-        string scoring_formula
-        datetime starts_at
-        datetime ends_at
-    }
+## 6. Principais Desafios de Engenharia e Soluções
 
-    REGISTRATIONS {
-        bigint id PK
-        bigint call_id FK
-        bigint user_id FK
-        string protocol_number
-        string status
-        decimal final_score
-        int ranking_position
-    }
+### 1. Extração Automatizada de Dados de PDFs de Editais
+- **Desafio:** gestores precisavam redigitar manualmente metadados extensos (título, subtítulo, modalidade, cotas de bolsas e descrições) após subir o PDF oficial do edital.
+- **Solução:** pipeline de extração (`ExtractOpeningDocument` → `FilterExtractedData` → `ExtractPdfDataAction`) usando `Smalot\PdfParser` e heurísticas de regex priorizadas para fazer parsing, normalizar e pré-preencher campos reativos sem sobrescrever valores já editados pelo usuário.
 
-    APPEALS {
-        bigint id PK
-        bigint registration_id FK
-        string protocol_number
-        string status
-        text justification
-        text decision_notes
-    }
+### 2. Formulários Dinâmicos Multi-Etapas com Progresso em Tempo Real
+- **Desafio:** cada edital define perguntas e anexos próprios, exigindo um motor flexível que permita salvar rascunhos parciais mas bloqueie envios finais incompletos.
+- **Solução:** extensão do LaraZeus Bolt dentro de um wizard vertical em abas, com avaliadores customizados de visibilidade condicional (`EvaluateBoltFieldVisibility`) e completude por aba (`EvaluateBoltTabCompletion`) — incluindo inspeção de JSON/AST para editores rich-text Tiptap — atualizando indicadores em tempo real e persistindo respostas/anexos atomicamente via transações de *batch upsert*.
 
-    EVALUATOR_INVITATIONS {
-        bigint id PK
-        bigint call_id FK
-        bigint evaluator_id FK
-        string status
-        string accepted_ip_address
-        datetime accepted_at
-        datetime expires_at
-    }
+### 3. Governança de Bancas, Distribuição de Avaliadores e Fórmulas Dinâmicas
+- **Desafio:** garantir avaliação por pares imparcial, equilíbrio entre avaliadores internos/externos, limite de carga por avaliador e fórmulas de pontuação customizáveis por edital.
+- **Solução:**
+  - **Alertas de equilíbrio da banca:** checagens automáticas avisando gestores quando o quórum mínimo ou o balanceamento interno/externo não é atingido.
+  - **Distribuição manual e aleatória:** filtro de avaliadores elegíveis por áreas de conhecimento armazenadas em JSON respeitando o teto individual (`proposals_limit`).
+  - **Auditabilidade jurídica:** registro de timestamp e endereço IP (`accepted_ip_address`) no aceite de convites, expiração automática de convites vencidos via comandos agendados e geração automática de Termo de Desligamento em PDF ao remover um avaliador.
+  - **Motor de fórmulas configurável:** suporte a templates de avaliação, critérios ponderados e fórmulas matemáticas validadas (`EvaluationFormulaValidationService`) alimentando diretamente a tela de classificação e os PDFs oficiais.
 
-    EVALUATIONS {
-        bigint id PK
-        bigint registration_id FK
-        bigint evaluator_id FK
-        json criteria_scores
-        decimal calculated_score
-        text feedback
-        string status
-    }
+### 4. Gestão de Equipes Pós-Aprovação e Controle de Cotas de Bolsas
+- **Desafio:** após a aprovação, coordenadores precisam montar equipes de docentes e estudantes respeitando o teto de bolsas de cada edital e coletando documentação específica por chamada.
+- **Solução:** fluxo de candidatura estudantil e gestão de equipe com resolução automática de vínculo (`ResolveStudentBondForTeamAction`, atribuindo status de bolsista ou voluntário conforme vagas disponíveis), upload dinâmico de documentos por edital e aprovação/rejeição individual com registro de justificativa.
 
-    EVALUATION_TEMPLATES {
-        bigint id PK
-        string name
-        string formula_expression
-    }
+### 5. Automação de Ciclo de Vida e Performance com Filas
+- **Desafio:** manter status de editais sincronizados com cronogramas multi-etapas e disparar convites/notificações em lote sem travar requisições HTTP.
+- **Solução:** processamento assíncrono de e-mails transacionais, notificações de status e logs de acesso no Laravel Horizon, combinado com comandos Artisan agendados (`calls:update-statuses` e `invitations:expire`) para manter consistência autônoma de estados.
 
-    EVALUATION_CRITERIA {
-        bigint id PK
-        bigint template_id FK
-        string label
-        decimal max_score
-        decimal weight
-    }
+---
 
-    TEAM_MEMBERS {
-        bigint id PK
-        bigint registration_id FK
-        bigint user_id FK
-        string role
-        string bond_type
-        string approval_status
-    }
+## 7. Governança de Código e Pipeline de CI
 
-    DYNAMIC_FORMS {
-        bigint id PK
-        string name
-        json schema
-    }
+Todo pull request é validado via GitHub Actions (`.github/workflows/laravel.yml`) garantindo padrões de produção:
 
-    FORM_RESPONSES {
-        bigint id PK
-        bigint registration_id FK
-        json answers
-    }
+- **Análise Estática:** verificação estrita de tipos e contratos com **Larastan (PHPStan)**.
+- **Padronização de Código:** formatação automatizada com **Laravel Pint**.
+- **Testes Automatizados:** suíte **Pest** cobrindo fluxos de autenticação, recursos Filament e interações *end-to-end* no navegador.
