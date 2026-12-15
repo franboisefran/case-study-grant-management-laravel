@@ -1,3 +1,9 @@
+<p align="right">
+  <strong>🇺🇸 English</strong> · <a href="./README.pt-BR.md">🇧🇷 Português</a>
+</p>
+
+![Architectural Case Study — Multi-Panel Grant Management Platform](./assets/cover.png)
+
 Case Study: Multi-Panel Institutional Grant, Proposal & Evaluation Platform
 
 Confidentiality notice: This repository is an architectural case study based on a production system built for an institutional environment. Due to intellectual property and confidentiality agreements, the source code remains private. This document outlines the engineering decisions, modular architecture, domain modeling, and technical challenges solved throughout development.
